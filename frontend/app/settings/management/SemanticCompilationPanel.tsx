@@ -6,13 +6,14 @@
 
 import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { semanticCompilationApi } from '@/api/settings';
 import { formatDate } from '@/common/date';
 import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
 import { Hint } from '@/common/Hint';
+import { useSemanticCompilationStatus } from '@/hooks/useSemanticCompilationStatus';
 
 /**
  * What goes with the `semantic_compilation_enabled` toggle: whether a run is
@@ -37,28 +38,16 @@ export const SemanticCompilationPanel = ({
 	children: ReactNode;
 }) => {
 	const [confirmModalOpen, setConfirmModalOpen] = useState(false);
-	const [running, setRunning] = useState(false);
-	const [lastSuccessAt, setLastSuccessAt] = useState<string | null>(null);
-	const [lastFailureAt, setLastFailureAt] = useState<string | null>(null);
+	const [resetting, setResetting] = useState(false);
 
-	// Fetched on mount, then again after an enable save returns. The form bumps
-	// `statusNonce` only then: the toggle itself flips earlier, and a fetch at
-	// that moment would run before the compilation trigger exists.
-	useEffect(() => {
-		let current = true;
-		semanticCompilationApi
-			.getStatus()
-			.then((result) => {
-				if (!current) return;
-				setRunning(result.running);
-				setLastSuccessAt(result.last_success_at);
-				setLastFailureAt(result.last_failure_at);
-			})
-			.catch(() => {});
-		return () => {
-			current = false;
-		};
-	}, [statusNonce]);
+	// Read on mount and re-read while a run is going, so the card moves from
+	// "running" to "ready" or "failed" without a reload. The form bumps
+	// `statusNonce` only after an enable save returns (the toggle itself flips
+	// earlier, before the compilation trigger exists); each bump re-reads status
+	// and watches for the triggered run to appear.
+	const { running, lastSuccessAt, lastFailureAt, stale, watch } = useSemanticCompilationStatus({
+		refreshKey: statusNonce,
+	});
 
 	// Only set when it's more recent than the last success (see history.py),
 	// so a stale failure never outlives the run that fixed it.
@@ -69,13 +58,20 @@ export const SemanticCompilationPanel = ({
 
 	const handleReset = () => {
 		setConfirmModalOpen(false);
+		if (resetting) return;
 		// The ingestion service deletes in the background and answers 202, so the
-		// request only starts the reset. Nothing here depends on the response, so
-		// it is left unawaited and only a failure to reach the API is surfaced.
+		// request only starts the reset. Reset stays disabled until that answer
+		// arrives, so a second click cannot queue another delete, and the status
+		// is then watched until the rebuild shows up.
+		setResetting(true);
 		onMessage('Semantic layer reset started — it runs in the background.');
-		semanticCompilationApi.reset().catch(() => {
-			onError('Failed to reset the semantic layer. Please try again.');
-		});
+		semanticCompilationApi
+			.reset()
+			.then(() => watch())
+			.catch(() => {
+				onError('Failed to reset the semantic layer. Please try again.');
+			})
+			.finally(() => setResetting(false));
 	};
 
 	if (!hasDatabases) {
@@ -105,6 +101,11 @@ export const SemanticCompilationPanel = ({
 											: '—'
 									}`}
 						</span>
+						{stale && (
+							<span className="text-xs text-error-text" role="status">
+								Couldn’t refresh the status. Retrying…
+							</span>
+						)}
 					</div>
 					{running ? (
 						<Hint text="Semantic Compilation Is Running">
@@ -146,6 +147,7 @@ export const SemanticCompilationPanel = ({
 					<Button
 						theme={ButtonTheme.DangerOutline}
 						iconPosition="left"
+						disabled={resetting}
 						onClick={() => setConfirmModalOpen(true)}
 					>
 						<Icon name={IconName.Refresh} className="h-6 w-6" aria-hidden />
