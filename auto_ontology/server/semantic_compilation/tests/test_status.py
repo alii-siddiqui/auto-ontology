@@ -34,8 +34,9 @@ def _patch_status(
     running: bool,
     success: str | None,
     failure: str | None,
+    calculated: bool = True,
 ) -> None:
-    monkeypatch.setattr(module, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(module, "semantic_layer_calculated", lambda: calculated)
     monkeypatch.setattr(module, "is_semantic_compilation_running", lambda: running)
     monkeypatch.setattr(module, "get_last_successful_run", lambda: success)
     monkeypatch.setattr(module, "get_last_failure_if_most_recent", lambda: failure)
@@ -86,6 +87,42 @@ def test_status_reports_a_failure_newer_than_the_last_success(
 
     assert body["running"] is False
     assert body["last_failure_at"] == "2026-12-19T07:10:00+00:00"
+
+
+def test_status_before_the_first_run_has_no_history(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_status(
+        monkeypatch, running=True, success=None, failure=None, calculated=False
+    )
+
+    assert client.get("/api/semantic-compilation/status").json() == {
+        "calculated": False,
+        "running": True,
+        "last_success_at": None,
+        "last_failure_at": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(503, json={"detail": "starting"}),
+        httpx.Response(200, json={}),
+        httpx.Response(200, text="not json"),
+    ],
+    ids=["non-200", "missing-running", "malformed-body"],
+)
+def test_running_falls_back_to_false_on_a_bad_ingestion_reply(
+    monkeypatch: pytest.MonkeyPatch, reply: httpx.Response
+) -> None:
+    def answer(url: str, **_kwargs: object) -> httpx.Response:
+        reply.request = httpx.Request("GET", url)
+        return reply
+
+    monkeypatch.setattr(proxy.httpx, "get", answer)
+
+    assert proxy.is_semantic_compilation_running() is False
 
 
 def test_running_falls_back_to_false_when_the_ingestion_service_is_down(

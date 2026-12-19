@@ -33,7 +33,8 @@ export default defineConfig({
 				'hooks/useSemanticCompilationStatus.ts',
 				'app/settings/management/SemanticCompilationPanel.tsx',
 			],
-			thresholds: { lines: 90, functions: 90, branches: 90, statements: 90 },
+			// Checked for each file on its own, not as a combined total.
+			thresholds: { perFile: true, lines: 90, functions: 90, branches: 90, statements: 90 },
 		},
 	},
 });

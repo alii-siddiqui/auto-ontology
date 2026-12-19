@@ -6,6 +6,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	RESET_WATCH_MS,
 	type SemanticCompilationStatus,
 	useSemanticCompilationStatus,
 } from './useSemanticCompilationStatus';
@@ -283,5 +284,178 @@ describe('useSemanticCompilationStatus', () => {
 		await act(async () => resolveFirst(running('2026-12-19T06:00:00Z')));
 		expect(result.current.running).toBe(false);
 		expect(result.current.lastSuccessAt).toBe('2026-12-19T07:00:00Z');
+	});
+
+	it('ignores a slow failure that arrives after a newer response', async () => {
+		let rejectFirst: (error: Error) => void = () => {};
+		const fetchStatus = vi
+			.fn<() => Promise<SemanticCompilationStatus>>()
+			.mockImplementationOnce(() => new Promise((_, reject) => (rejectFirst = reject)))
+			.mockResolvedValue(idle('2026-12-19T07:00:00Z'));
+		const { result, rerender } = renderHook(
+			({ refreshKey }) => useSemanticCompilationStatus({ refreshKey, fetchStatus }),
+			{ initialProps: { refreshKey: 0 } },
+		);
+		rerender({ refreshKey: 1 });
+		await flush();
+
+		await act(async () => rejectFirst(new Error('timed out')));
+		expect(result.current.stale).toBe(false);
+		expect(result.current.lastSuccessAt).toBe('2026-12-19T07:00:00Z');
+	});
+});
+
+describe('useSemanticCompilationStatus after review', () => {
+	it('retries a failed read while idle, as the stale notice promises', async () => {
+		const fetchStatus = scripted(new Error('500'), idle());
+		const { result } = renderHook(() =>
+			useSemanticCompilationStatus({ refreshKey: 0, fetchStatus }),
+		);
+		await flush();
+		expect(result.current.stale).toBe(true);
+
+		await advance(POLL_MS);
+		expect(fetchStatus).toHaveBeenCalledTimes(2);
+		expect(result.current.stale).toBe(false);
+		expect(result.current.lastSuccessAt).toBe('2026-12-19T06:00:00Z');
+	});
+
+	it('backs off while reads keep failing, up to once a minute', async () => {
+		const fetchStatus = scripted(new Error('401'));
+		renderHook(() => useSemanticCompilationStatus({ refreshKey: 0, fetchStatus }));
+		await flush();
+
+		// Retries after 5s, then 10s, 20s, 40s, and from then on every 60s.
+		for (const [waitMs, calls] of [
+			[POLL_MS, 2],
+			[10_000, 3],
+			[20_000, 4],
+			[40_000, 5],
+			[60_000, 6],
+			[60_000, 7],
+		] as const) {
+			await advance(waitMs - 1);
+			expect(fetchStatus).toHaveBeenCalledTimes(calls - 1);
+			await advance(1);
+			expect(fetchStatus).toHaveBeenCalledTimes(calls);
+		}
+	});
+
+	it('reads nothing while inactive, and starts once active', async () => {
+		const fetchStatus = scripted(running());
+		const { result, rerender } = renderHook(
+			({ active }) => useSemanticCompilationStatus({ refreshKey: 0, fetchStatus, active }),
+			{ initialProps: { active: false } },
+		);
+		await flush();
+		await advance(POLL_MS * 4);
+		act(() => setVisibility('visible'));
+		expect(fetchStatus).not.toHaveBeenCalled();
+
+		rerender({ active: true });
+		await flush();
+		expect(fetchStatus).toHaveBeenCalledTimes(1);
+		expect(result.current.running).toBe(true);
+	});
+
+	it('stops polling when it becomes inactive mid-run', async () => {
+		const fetchStatus = scripted(running());
+		const { rerender } = renderHook(
+			({ active }) => useSemanticCompilationStatus({ refreshKey: 0, fetchStatus, active }),
+			{ initialProps: { active: true } },
+		);
+		await flush();
+		rerender({ active: false });
+		await advance(POLL_MS * 4);
+
+		expect(fetchStatus).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not end a watch because history was cleared, only when a run appears', async () => {
+		// A reset can clear history before the rebuild registers.
+		const fetchStatus = scripted(idle(), idle(null), idle(null), running(null));
+		const { result } = renderHook(() =>
+			useSemanticCompilationStatus({ refreshKey: 0, fetchStatus }),
+		);
+		await flush();
+		act(() => result.current.watch());
+		await flush();
+		await advance(POLL_MS);
+		expect(fetchStatus).toHaveBeenCalledTimes(3);
+
+		await advance(POLL_MS);
+		expect(result.current.running).toBe(true);
+	});
+
+	it('does not count the first read as the run when the watch starts before it lands', async () => {
+		let resolveFirst: (status: SemanticCompilationStatus) => void = () => {};
+		const fetchStatus = vi
+			.fn<() => Promise<SemanticCompilationStatus>>()
+			.mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+			.mockResolvedValueOnce(idle())
+			.mockResolvedValue(running());
+		const { result } = renderHook(() =>
+			useSemanticCompilationStatus({ refreshKey: 0, fetchStatus }),
+		);
+		act(() => result.current.watch());
+		await flush();
+		await act(async () => resolveFirst(idle()));
+
+		await advance(POLL_MS);
+		expect(result.current.running).toBe(true);
+	});
+
+	it('keeps a reset watch open through the aborted pass until the rebuild runs', async () => {
+		// Reset while a pass runs: the old pass is seen, then it is aborted
+		// (idle, maybe a newer failure), and the rebuild starts after a while.
+		const fetchStatus = scripted(running(), running(), {
+			...idle(),
+			last_failure_at: '2026-12-19T07:00:00Z',
+		});
+		const { result } = renderHook(() =>
+			useSemanticCompilationStatus({ refreshKey: 0, fetchStatus }),
+		);
+		await flush();
+		act(() => result.current.watch({ untilNewRun: true, ms: RESET_WATCH_MS }));
+		await flush();
+		await advance(POLL_MS);
+		expect(result.current.running).toBe(false);
+
+		// Still watching well past the 30s enable window.
+		const callsBefore = fetchStatus.mock.calls.length;
+		await advance(WATCH_MS * 2);
+		expect(fetchStatus.mock.calls.length).toBe(callsBefore + (WATCH_MS * 2) / POLL_MS);
+
+		fetchStatus.mockResolvedValue(running());
+		await advance(POLL_MS);
+		expect(result.current.running).toBe(true);
+	});
+
+	it('ends a reset watch at its limit when no rebuild appears', async () => {
+		const fetchStatus = scripted(idle());
+		const { result } = renderHook(() =>
+			useSemanticCompilationStatus({ refreshKey: 0, fetchStatus }),
+		);
+		await flush();
+		act(() => result.current.watch({ untilNewRun: true, ms: RESET_WATCH_MS }));
+		await flush();
+		await advance(RESET_WATCH_MS);
+		const callsAtLimit = fetchStatus.mock.calls.length;
+
+		await advance(POLL_MS * 10);
+		expect(fetchStatus).toHaveBeenCalledTimes(callsAtLimit);
+	});
+
+	it('sends nothing when watch() is called after unmount', async () => {
+		const fetchStatus = scripted(idle());
+		const { result, unmount } = renderHook(() =>
+			useSemanticCompilationStatus({ refreshKey: 0, fetchStatus }),
+		);
+		await flush();
+		const { watch } = result.current;
+		unmount();
+
+		act(() => watch());
+		expect(fetchStatus).toHaveBeenCalledTimes(1);
 	});
 });

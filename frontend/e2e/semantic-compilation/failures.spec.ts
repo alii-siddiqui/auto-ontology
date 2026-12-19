@@ -35,6 +35,18 @@ test.describe('semantic compilation status failures', () => {
 		await expect(page.getByText(STALE)).toBeHidden();
 	});
 
+	test('says the status could not be loaded when the first read fails, then shows it', async ({
+		page,
+	}) => {
+		const status = await StatusScript.install(page, 'server-error');
+		await page.goto(MANAGEMENT_URL);
+		await expect(page.getByText('Couldn’t load the status. Retrying…')).toBeVisible();
+
+		status.set(running());
+		await expect(page.getByText(RUNNING, { exact: true })).toBeVisible();
+		await expect(page.getByText('Couldn’t load the status. Retrying…')).toBeHidden();
+	});
+
 	test('reports a failed reset and re-enables Reset', async ({ page }) => {
 		await StatusScript.install(page, idle());
 		await page.route('**/api/semantic-compilation/reset', (route) =>
@@ -68,13 +80,21 @@ test.describe('semantic compilation status failures', () => {
 
 		await toggle.click();
 		await expect(toggle).toHaveAttribute('aria-checked', 'false');
+		// Wait for the save to finish: the toggle ignores clicks while saving.
+		await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
 		const callsBeforeEnable = status.calls;
 
 		await toggle.click();
 		await expect(page.getByText('Database unavailable')).toBeVisible();
 		await expect(toggle).toHaveAttribute('aria-checked', 'false');
+		// Wait for the save to finish: the toggle ignores clicks while saving.
+		await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
+		// The optimistic flip may read status once; after the rollback, no
+		// watch for a run is opened, so nothing more is read.
+		const callsAfterRollback = status.calls;
+		expect(callsAfterRollback - callsBeforeEnable).toBeLessThanOrEqual(1);
 		await page.waitForTimeout(11_000);
-		expect(status.calls).toBe(callsBeforeEnable);
+		expect(status.calls).toBe(callsAfterRollback);
 	});
 
 	test('does not poll while nothing is running', async ({ page }) => {

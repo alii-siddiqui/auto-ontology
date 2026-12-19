@@ -11,6 +11,7 @@ on:
     branches: [main]
     paths:
       - 'frontend/**'
+      - '.github/workflows/ci-client.yml'
 
 defaults:
   run:
@@ -63,7 +64,7 @@ jobs:
         run: pnpm lint
 
       - name: Unit tests (coverage gate)
-        # Fails below the per-file thresholds in vitest.config.ts (90%).
+        # Fails when a covered file drops below 90% (perFile thresholds in vitest.config.ts).
         run: pnpm test:coverage
 
       - name: Build

@@ -51,8 +51,12 @@ test.describe('semantic compilation status edge cases', () => {
 		const toggle = page.getByRole('switch', { name: 'Enable Semantic Compilation' });
 		await toggle.click();
 		await expect(toggle).toHaveAttribute('aria-checked', 'false');
+		// Wait for the save to finish: the toggle ignores clicks while saving.
+		await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
 		await toggle.click();
 		await expect(toggle).toHaveAttribute('aria-checked', 'true');
+		// Wait for the save to finish: the toggle ignores clicks while saving.
+		await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
 
 		await expect(page.getByText('Last semantic compilation: Dec 19 2026, 06:57')).toBeVisible();
 		// Having seen the result, the page stops watching.
@@ -99,7 +103,7 @@ test.describe('semantic compilation status edge cases', () => {
 		expect(resets).toBe(1);
 	});
 
-	test('quick disable and re-enable ends enabled, with one run watched', async ({ page }) => {
+	test('disable then re-enable ends enabled and follows the run it starts', async ({ page }) => {
 		const status = await StatusScript.install(page, idle());
 		const saves = await mockFlagSave(page, ({ key, enabled }) => {
 			if (enabled) setTimeout(() => status.set(running()), 1_000);
@@ -110,8 +114,12 @@ test.describe('semantic compilation status edge cases', () => {
 
 		await toggle.click();
 		await expect(toggle).toHaveAttribute('aria-checked', 'false');
+		// Wait for the save to finish: the toggle ignores clicks while saving.
+		await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
 		await toggle.click();
 		await expect(toggle).toHaveAttribute('aria-checked', 'true');
+		// Wait for the save to finish: the toggle ignores clicks while saving.
+		await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
 
 		expect(saves.map((s) => s.enabled)).toEqual([false, true]);
 		await expect(page.getByText(RUNNING, { exact: true })).toBeVisible();

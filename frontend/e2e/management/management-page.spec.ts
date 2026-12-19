@@ -5,7 +5,7 @@
 // Regression checks for the rest of Settings > Management, which hosts the
 // semantic compilation panel and owns its toggle.
 import { expect, test } from '@playwright/test';
-import { MANAGEMENT_URL, StatusScript, idle, mockFlagSave } from '../support/statusScript';
+import { MANAGEMENT_URL, StatusScript, idle, mockFlagSave, running } from '../support/statusScript';
 
 test.describe('Settings > Management around the compilation panel', () => {
 	test('renders the compilation section with its toggle, status and Reset', async ({ page }) => {
@@ -60,6 +60,22 @@ test.describe('Settings > Management around the compilation panel', () => {
 		expect(saves[0].key).not.toBe('semantic_compilation_enabled');
 		await page.waitForTimeout(6_000);
 		expect(status.calls).toBe(callsAfterLoad);
+	});
+
+	test('disabling compilation mid-run stops the status reads', async ({ page }) => {
+		const status = await StatusScript.install(page, running());
+		await mockFlagSave(page, ({ key, enabled }) => ({ status: 200, json: { key, enabled } }));
+		await page.goto(MANAGEMENT_URL);
+		await expect(
+			page.getByText('Semantic compilation is running', { exact: true }),
+		).toBeVisible();
+
+		await page.getByRole('switch', { name: 'Enable Semantic Compilation' }).click();
+		await expect(page.getByText('Currently off.')).toBeVisible();
+		const callsAfterDisable = status.calls;
+		await page.waitForTimeout(12_000);
+
+		expect(status.calls).toBe(callsAfterDisable);
 	});
 
 	test('cancelling the reset confirmation sends nothing', async ({ page }) => {

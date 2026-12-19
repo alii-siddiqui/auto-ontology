@@ -13,7 +13,7 @@ import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
 import { Hint } from '@/common/Hint';
-import { useSemanticCompilationStatus } from '@/hooks/useSemanticCompilationStatus';
+import { RESET_WATCH_MS, useSemanticCompilationStatus } from '@/hooks/useSemanticCompilationStatus';
 
 /**
  * What goes with the `semantic_compilation_enabled` toggle: whether a run is
@@ -44,10 +44,13 @@ export const SemanticCompilationPanel = ({
 	// "running" to "ready" or "failed" without a reload. The form bumps
 	// `statusNonce` only after an enable save returns (the toggle itself flips
 	// earlier, before the compilation trigger exists); each bump re-reads status
-	// and watches for the triggered run to appear.
-	const { running, lastSuccessAt, lastFailureAt, stale, watch } = useSemanticCompilationStatus({
-		refreshKey: statusNonce,
-	});
+	// and watches for the triggered run to appear. Nothing is read while the
+	// card is not shown.
+	const { running, lastSuccessAt, lastFailureAt, stale, loaded, watch } =
+		useSemanticCompilationStatus({
+			refreshKey: statusNonce,
+			active: enabled && hasDatabases,
+		});
 
 	// Only set when it's more recent than the last success (see history.py),
 	// so a stale failure never outlives the run that fixed it.
@@ -59,15 +62,18 @@ export const SemanticCompilationPanel = ({
 	const handleReset = () => {
 		setConfirmModalOpen(false);
 		if (resetting) return;
-		// The ingestion service deletes in the background and answers 202, so the
-		// request only starts the reset. Reset stays disabled until that answer
-		// arrives, so a second click cannot queue another delete, and the status
-		// is then watched until the rebuild shows up.
+		// The ingestion service answers 202 and then stops any running pass,
+		// deletes the layer and rebuilds it in the background. Reset is disabled
+		// until that answer arrives, so a double click sends one request. The
+		// status is then watched until the rebuild itself is seen running: the
+		// pass a reset aborts does not count, and the delete can take a while.
 		setResetting(true);
-		onMessage('Semantic layer reset started — it runs in the background.');
 		semanticCompilationApi
 			.reset()
-			.then(() => watch())
+			.then(() => {
+				onMessage('Semantic layer reset started — it runs in the background.');
+				watch({ untilNewRun: true, ms: RESET_WATCH_MS });
+			})
 			.catch(() => {
 				onError('Failed to reset the semantic layer. Please try again.');
 			})
@@ -84,6 +90,16 @@ export const SemanticCompilationPanel = ({
 
 	return (
 		<div className="flex flex-col gap-3">
+			{enabled && stale && !loaded && (
+				<div
+					className="flex items-center rounded-lg border border-divider bg-surface-default px-4 py-3"
+					role="status"
+				>
+					<span className="text-xs text-error-text">
+						Couldn’t load the status. Retrying…
+					</span>
+				</div>
+			)}
 			{enabled && hasHistory && (
 				<div className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 					<div className="flex flex-col">

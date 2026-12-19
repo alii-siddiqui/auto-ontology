@@ -86,6 +86,46 @@ test.describe('semantic compilation status when something quits mid-run', () => 
 		await expect(page.getByText(READY, { exact: true })).toBeVisible();
 	});
 
+	test('user moves to another settings page in the app mid-run: polling stops', async ({
+		page,
+	}) => {
+		const status = await StatusScript.install(page, running());
+		await page.goto(MANAGEMENT_URL);
+		await expect(page.getByText(RUNNING, { exact: true })).toBeVisible();
+
+		// Client-side navigation: the panel unmounts without a page load.
+		await page.getByRole('link', { name: 'Tags', exact: true }).first().click();
+		await expect(page).toHaveURL(/\/settings\/tags/);
+		const callsAfterLeaving = status.calls;
+		await page.waitForTimeout(12_000);
+		expect(status.calls).toBe(callsAfterLeaving);
+	});
+
+	test('browser closed mid-run and opened again later: shows the finished run', async ({
+		page,
+		browser,
+	}) => {
+		const status = await StatusScript.install(page, running());
+		await page.goto(MANAGEMENT_URL);
+		await expect(page.getByText(RUNNING, { exact: true })).toBeVisible();
+		await page.context().close();
+
+		const reopened = await browser.newContext({
+			storageState: 'e2e/.auth/admin.json',
+			timezoneId: 'UTC',
+		});
+		const freshPage = await reopened.newPage();
+		await StatusScript.install(freshPage, idle(NEW_SUCCESS));
+		await freshPage.goto(MANAGEMENT_URL);
+
+		await expect(freshPage.getByText(READY, { exact: true })).toBeVisible();
+		await expect(
+			freshPage.getByText('Last semantic compilation: Dec 19 2026, 06:57'),
+		).toBeVisible();
+		expect(status.calls).toBeGreaterThan(0);
+		await reopened.close();
+	});
+
 	test('page reloaded mid-run: still follows the run to the end', async ({ page }) => {
 		const status = await StatusScript.install(page, running());
 		await page.goto(MANAGEMENT_URL);

@@ -58,10 +58,14 @@ test.describe('semantic compilation status card', () => {
 
 		await toggle.click();
 		await expect(toggle).toHaveAttribute('aria-checked', 'false');
+		// Wait for the save to finish: the toggle ignores clicks while saving.
+		await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
 		await expect(page.getByText(READY, { exact: true })).toBeHidden();
 
 		await toggle.click();
 		await expect(toggle).toHaveAttribute('aria-checked', 'true');
+		// Wait for the save to finish: the toggle ignores clicks while saving.
+		await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
 		await expect(page.getByText(RUNNING, { exact: true })).toBeVisible();
 
 		status.set(idle(NEW_SUCCESS));
@@ -87,6 +91,29 @@ test.describe('semantic compilation status card', () => {
 		await expect(page.getByText(RUNNING, { exact: true })).toBeVisible();
 		expect(resets).toEqual(['POST']);
 
+		status.set(idle(NEW_SUCCESS));
+		await expect(page.getByText(READY, { exact: true })).toBeVisible();
+	});
+
+	test('follows a reset issued during a run through the aborted pass to the rebuild', async ({
+		page,
+	}) => {
+		const status = await StatusScript.install(page, running());
+		await page.route('**/api/semantic-compilation/reset', async (route) => {
+			// The service aborts the running pass, then deletes for a while.
+			setTimeout(() => status.set(idle()), 1_000);
+			setTimeout(() => status.set(running()), 40_000);
+			await route.fulfill({ status: 202, json: { status: 'accepted' } });
+		});
+		await page.goto(MANAGEMENT_URL);
+		await expect(page.getByText(RUNNING, { exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Reset', exact: true }).click();
+		await page.getByRole('button', { name: 'Reset', exact: true }).last().click();
+		await expect(page.getByText(READY, { exact: true })).toBeVisible();
+
+		// Past the 30s an enable save is watched for, the rebuild still shows up.
+		await expect(page.getByText(RUNNING, { exact: true })).toBeVisible({ timeout: 60_000 });
 		status.set(idle(NEW_SUCCESS));
 		await expect(page.getByText(READY, { exact: true })).toBeVisible();
 	});

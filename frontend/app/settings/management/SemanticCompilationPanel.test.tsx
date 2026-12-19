@@ -156,6 +156,39 @@ describe('SemanticCompilationPanel status', () => {
 	});
 });
 
+describe('SemanticCompilationPanel reads', () => {
+	it('says the status could not be loaded when the first read fails, then shows it', async () => {
+		api.getStatus
+			.mockRejectedValueOnce(new Error('502'))
+			.mockResolvedValue(status({ running: true }));
+		renderPanel();
+		await flush();
+		expect(screen.getByText(/couldn.t load the status/i)).toBeTruthy();
+
+		await advance(POLL_MS);
+		expect(screen.getByText('Semantic compilation is running')).toBeTruthy();
+		expect(screen.queryByText(/couldn.t load the status/i)).toBeNull();
+	});
+
+	it('reads no status while compilation is disabled', async () => {
+		api.getStatus.mockResolvedValue(status({ running: true }));
+		renderPanel({ enabled: false });
+		await flush();
+		await advance(POLL_MS * 4);
+
+		expect(api.getStatus).not.toHaveBeenCalled();
+	});
+
+	it('reads no status while no data source is connected', async () => {
+		api.getStatus.mockResolvedValue(status({ running: true }));
+		renderPanel({ hasDatabases: false });
+		await flush();
+		await advance(POLL_MS * 4);
+
+		expect(api.getStatus).not.toHaveBeenCalled();
+	});
+});
+
 describe('SemanticCompilationPanel reset', () => {
 	const openAndConfirmReset = () => {
 		fireEvent.click(screen.getByRole('button', { name: /^reset$/i }));
@@ -177,15 +210,17 @@ describe('SemanticCompilationPanel reset', () => {
 
 		openAndConfirmReset();
 		expect(api.reset).toHaveBeenCalledTimes(1);
-		expect(onMessage).toHaveBeenCalledWith(
-			'Semantic layer reset started — it runs in the background.',
-		);
+		// Nothing claims the reset started until the service has accepted it.
+		expect(onMessage).not.toHaveBeenCalled();
 		const resetButton = screen.getByRole('button', { name: /^reset$/i });
 		expect((resetButton as HTMLButtonElement).disabled).toBe(true);
 		fireEvent.click(resetButton);
 		expect(api.reset).toHaveBeenCalledTimes(1);
 
 		await act(async () => finishReset());
+		expect(onMessage).toHaveBeenCalledWith(
+			'Semantic layer reset started — it runs in the background.',
+		);
 		expect((resetButton as HTMLButtonElement).disabled).toBe(false);
 		// The reset re-read status, and keeps watching until the rebuild shows up.
 		expect(api.getStatus).toHaveBeenCalledTimes(2);
@@ -196,7 +231,7 @@ describe('SemanticCompilationPanel reset', () => {
 	it('reports a failed reset and lets the user try again', async () => {
 		api.reset.mockRejectedValue(new Error('502'));
 		api.getStatus.mockResolvedValue(status({}));
-		const { onError } = renderPanel();
+		const { onError, onMessage } = renderPanel();
 		await flush();
 
 		openAndConfirmReset();
@@ -205,10 +240,33 @@ describe('SemanticCompilationPanel reset', () => {
 		expect(onError).toHaveBeenCalledWith(
 			'Failed to reset the semantic layer. Please try again.',
 		);
+		expect(onMessage).not.toHaveBeenCalled();
 		expect(
 			(screen.getByRole('button', { name: /^reset$/i }) as HTMLButtonElement).disabled,
 		).toBe(false);
 		expect(api.getStatus).toHaveBeenCalledTimes(1);
+	});
+
+	it('follows a reset issued mid-run through the aborted pass to the rebuild', async () => {
+		api.reset.mockResolvedValue({ status: 'accepted' });
+		api.getStatus
+			.mockResolvedValueOnce(status({ running: true }))
+			.mockResolvedValueOnce(status({ running: true }))
+			// The old pass is aborted and the layer deleted: idle for a while,
+			// longer than the 30s an enable save is watched for.
+			.mockResolvedValue(status({ last_failure_at: FAILURE }));
+		renderPanel();
+		await flush();
+
+		openAndConfirmReset();
+		await flush();
+		await advance(POLL_MS);
+		expect(screen.getByText('Semantic compilation failed')).toBeTruthy();
+		await advance(45_000);
+
+		api.getStatus.mockResolvedValue(status({ running: true, last_failure_at: FAILURE }));
+		await advance(POLL_MS);
+		expect(screen.getByText('Semantic compilation is running')).toBeTruthy();
 	});
 
 	it('closes the confirmation without resetting when cancelled', async () => {
